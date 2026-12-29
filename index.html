@@ -1317,6 +1317,29 @@
       });
     }
 
+    // Cyclic sequence comparator relative to each caster's Running Sequence Number.
+    // Example: runSeq = 24 with heats [1, 2, 25, 26] -> [25, 26, 1, 2]
+    function isWrappedNextCycle(heat) {
+      const c = getCasterFromRoute(heat.route);
+      const runSeq = Number(state.casterSeq[c]) || 0;
+      const seq = Number(heat.seqNo) || 0;
+      return runSeq > 0 && seq > 0 && seq < runSeq;
+    }
+
+    function compareByCyclicSeq(a, b, casterKeyOverride = null) {
+      const cA = casterKeyOverride || getCasterFromRoute(a.route);
+      const cB = casterKeyOverride || getCasterFromRoute(b.route);
+      const runA = Number(state.casterSeq[cA]) || 0;
+      const runB = Number(state.casterSeq[cB]) || 0;
+      const seqA = Number(a.seqNo) || 0;
+      const seqB = Number(b.seqNo) || 0;
+      const wrapA = (runA > 0 && seqA < runA) ? 1 : 0;
+      const wrapB = (runB > 0 && seqB < runB) ? 1 : 0;
+      if (wrapA !== wrapB) return wrapA - wrapB;
+      if (seqA !== seqB) return seqA - seqB;
+      return String(a.plannedAt || '').localeCompare(String(b.plannedAt || ''));
+    }
+
     function getSortedHeats(list) {
       return [...list].sort((a, b) => {
         if (state.settings.sortCasterWise) {
@@ -1324,7 +1347,7 @@
           const cB = getCasterFromRoute(b.route);
           if (cA !== cB) return cA.localeCompare(cB);
         }
-        return (Number(a.seqNo) || 0) - (Number(b.seqNo) || 0);
+        return compareByCyclicSeq(a, b);
       });
     }
 
@@ -1343,7 +1366,7 @@
       Object.entries(stages).forEach(([key, fn]) => {
         const el = document.getElementById(`queue-${key}`);
         if (!el) return;
-        const matched = state.activePlan.filter(fn).sort((a, b) => (Number(a.seqNo) || 0) - (Number(b.seqNo) || 0));
+        const matched = state.activePlan.filter(fn).sort((a, b) => compareByCyclicSeq(a, b));
         if (matched.length === 0) {
           el.innerHTML = `<div class="text-[11px] text-slate-400 dark:text-slate-600 text-center py-2">—</div>`;
         } else {
@@ -1359,7 +1382,7 @@
       // Caster Summary Mini Table (top-right)
       const tbody = document.getElementById('caster-summary-tbody');
       tbody.innerHTML = ['C1', 'C2', 'C3'].map(c => {
-        const q = state.activePlan.filter(h => getCasterFromRoute(h.route) === c).sort((a, b) => (Number(a.seqNo) || 0) - (Number(b.seqNo) || 0));
+        const q = state.activePlan.filter(h => getCasterFromRoute(h.route) === c).sort((a, b) => compareByCyclicSeq(a, b, c));
         const nextHeat = q[0];
         const hdrCls = getCasterHeaderClass(c);
         return `
@@ -1398,17 +1421,25 @@
       }
 
       empty.classList.add('hidden');
+      // Determine the cyclic NEXT heat per caster
+      const nextHeatIdByCaster = {};
+      ['C1', 'C2', 'C3'].forEach(c => {
+        const list = state.activePlan.filter(x => getCasterFromRoute(x.route) === c).sort((a, b) => compareByCyclicSeq(a, b, c));
+        if (list.length) nextHeatIdByCaster[c] = list[0].id;
+      });
+
       tbody.innerHTML = filtered.map(h => {
         const caster = getCasterFromRoute(h.route);
         const bandCls = getCasterBandClass(caster);
-        const runSeq = Number(state.casterSeq[caster]) || 0;
-        const isNext = Number(h.seqNo) === runSeq + 1;
+        const isNext = nextHeatIdByCaster[caster] === h.id;
+        const isNewCycle = isWrappedNextCycle(h);
 
         return `
           <tr id="row-${escapeHtml(h.id)}" class="transition">
             <td class="py-2 px-2.5 text-center font-mono-num text-sm sm:text-base font-extrabold ${bandCls}">
               ${escapeHtml(h.heatId)}
               ${isNext ? `<span class="ml-1 px-1 py-0.5 rounded bg-white/25 text-[9px] uppercase align-middle">Next</span>` : ''}
+              ${isNewCycle ? `<span title="Sequence reset / new cycle" class="ml-1 px-1 py-0.5 rounded bg-amber-300 text-slate-950 text-[9px] font-black uppercase align-middle">New Seq</span>` : ''}
             </td>
             <td class="py-2 px-2 text-center font-mono-num ${bandCls}">${escapeHtml(h.vessel)}</td>
             <td class="py-2 px-2.5 text-center font-mono-num ${bandCls}">${escapeHtml(h.grade)}</td>
@@ -1559,9 +1590,11 @@
       };
       state.savedHeats.unshift(archiveRecord);
 
+      // Always advance Running Sequence Number to the just-cast heat (handles wrap-around 25 -> 1)
       const cKey = getCasterFromRoute(heat.route);
-      if (Number(heat.seqNo) > Number(state.casterSeq[cKey])) {
-        state.casterSeq[cKey] = Number(heat.seqNo);
+      const castSeq = Number(heat.seqNo);
+      if (castSeq > 0) {
+        state.casterSeq[cKey] = castSeq;
       }
 
       saveState();
