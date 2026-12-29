@@ -229,6 +229,14 @@
           </button>
           <button id="btn-cancel-edit" type="button" class="hidden h-8 px-2.5 rounded border border-slate-400 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold cursor-pointer">Cancel</button>
         </div>
+
+        <!-- Shown ONLY when Seq No is 1 -->
+        <div id="new-seq-wrap" class="hidden col-span-full pt-1">
+          <label class="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-amber-400/80 bg-amber-100/90 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 text-xs font-extrabold cursor-pointer select-none shadow-2xs">
+            <input id="chk-new-sequence" type="checkbox" class="w-4 h-4 rounded border-amber-500 text-amber-600 focus:ring-amber-500" />
+            <span>New Sequence (Place Seq 1 after current running heats)</span>
+          </label>
+        </div>
       </form>
     </section>
 
@@ -1336,6 +1344,7 @@
     // Cyclic sequence comparator relative to each caster's Running Sequence Number.
     // Example: runSeq = 24 with heats [1, 2, 25, 26] -> [25, 26, 1, 2]
     function isWrappedNextCycle(heat) {
+      if (heat && heat.isNewSequence) return true;
       const c = getCasterFromRoute(heat.route);
       const runSeq = Number(state.casterSeq[c]) || 0;
       const seq = Number(heat.seqNo) || 0;
@@ -1349,11 +1358,24 @@
       const runB = Number(state.casterSeq[cB]) || 0;
       const seqA = Number(a.seqNo) || 0;
       const seqB = Number(b.seqNo) || 0;
-      const wrapA = (runA > 0 && seqA < runA) ? 1 : 0;
-      const wrapB = (runB > 0 && seqB < runB) ? 1 : 0;
+      const wrapA = (a.isNewSequence || (runA > 0 && seqA < runA)) ? 1 : 0;
+      const wrapB = (b.isNewSequence || (runB > 0 && seqB < runB)) ? 1 : 0;
       if (wrapA !== wrapB) return wrapA - wrapB;
       if (seqA !== seqB) return seqA - seqB;
       return String(a.plannedAt || '').localeCompare(String(b.plannedAt || ''));
+    }
+
+    function updateNewSeqVisibility() {
+      const seqVal = String(document.getElementById('input-seq').value || '').trim();
+      const wrap = document.getElementById('new-seq-wrap');
+      const chk = document.getElementById('chk-new-sequence');
+      if (!wrap || !chk) return;
+      if (seqVal === '1') {
+        wrap.classList.remove('hidden');
+      } else {
+        wrap.classList.add('hidden');
+        chk.checked = false;
+      }
     }
 
     function getSortedHeats(list) {
@@ -1614,6 +1636,14 @@
       if (castSeq > 0) {
         state.casterSeq[cKey] = castSeq;
       }
+      if (heat.isNewSequence) {
+        // Once the new sequence starts casting, clear old cycle flags on that caster so S1 -> S2 -> S3 is now the current cycle
+        state.activePlan.forEach(h => {
+          if (getCasterFromRoute(h.route) === cKey) {
+            h.isNewSequence = false;
+          }
+        });
+      }
 
       saveState();
       renderAll();
@@ -1668,6 +1698,12 @@
           target.grade = grade;
           target.route = route;
           target.seqNo = seqNo;
+          if (seqNo === 1) {
+            const chkNew = document.getElementById('chk-new-sequence').checked;
+            if (Boolean(target.isNewSequence) !== chkNew) {
+              target.isNewSequence = chkNew;
+            }
+          }
           if (changed) {
             target.isModified = true;
             target.modifiedAt = formatNowDateTime();
@@ -1682,6 +1718,13 @@
           document.getElementById('input-heat-id').focus();
           return;
         }
+        const cKeyForAdd = getCasterFromRoute(route);
+        const explicitNewSeq = (seqNo === 1 && document.getElementById('chk-new-sequence').checked);
+        // Automatically keep follow-up heats (e.g. Seq 2, 3...) in the new cycle if a New Seq heat already exists below them on the same caster
+        const hasLowerNewSeq = state.activePlan.some(h => getCasterFromRoute(h.route) === cKeyForAdd && h.isNewSequence && Number(h.seqNo) < seqNo);
+        const hasHigherCurrentSeq = state.activePlan.some(h => getCasterFromRoute(h.route) === cKeyForAdd && !h.isNewSequence && Number(h.seqNo) > seqNo);
+        const markNewSeq = explicitNewSeq || (seqNo > 1 && hasLowerNewSeq && hasHigherCurrentSeq);
+
         state.activePlan.push({
           id: `h-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           heatId,
@@ -1690,7 +1733,8 @@
           route,
           seqNo,
           plannedAt: formatNowDateTime(),
-          isModified: false
+          isModified: false,
+          isNewSequence: markNewSeq
         });
         saveState();
         showToast(`Added Heat ${heatId} (${grade} • ${formatRouteWithSeq(route, seqNo)}).`, 'success');
@@ -1701,9 +1745,11 @@
       const seqEl = document.getElementById('input-seq');
       heatEl.value = '';
       seqEl.value = '';
+      updateNewSeqVisibility();
       setTimeout(() => {
         heatEl.value = '';
         seqEl.value = '';
+        updateNewSeqVisibility();
         heatEl.focus();
       }, 0);
     });
@@ -1717,6 +1763,10 @@
       document.getElementById('input-grade').value = h.grade;
       document.getElementById('input-route').value = h.route;
       document.getElementById('input-seq').value = h.seqNo;
+      updateNewSeqVisibility();
+      if (Number(h.seqNo) === 1) {
+        document.getElementById('chk-new-sequence').checked = Boolean(h.isNewSequence);
+      }
       document.getElementById('btn-add-label').textContent = 'Save Edit';
       document.getElementById('btn-cancel-edit').classList.remove('hidden');
       document.getElementById('entry-section').classList.remove('hidden');
@@ -1729,6 +1779,7 @@
       document.getElementById('btn-cancel-edit').classList.add('hidden');
       document.getElementById('input-heat-id').value = '';
       document.getElementById('input-seq').value = '';
+      updateNewSeqVisibility();
     }
 
     // Multi-sheet Excel export
@@ -1971,6 +2022,8 @@
       renderRouteBoardTable();
     });
 
+    document.getElementById('input-seq').addEventListener('input', updateNewSeqVisibility);
+    document.getElementById('input-seq').addEventListener('change', updateNewSeqVisibility);
     document.getElementById('btn-cancel-edit').addEventListener('click', cancelEditMode);
     document.getElementById('btn-export-excel').addEventListener('click', exportToExcel);
     document.getElementById('btn-export-csv').addEventListener('click', exportArchiveCSV);
